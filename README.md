@@ -7,6 +7,12 @@
 - **官方文档：** <https://hermes-agent.nousresearch.com/docs/>
 - **CLI 参考：** <https://hermes-agent.nousresearch.com/docs/reference/cli-commands>
 
+## 交互原则
+
+- 选项与表单一律在 **本脚本 + gum** 中完成。
+- 调用 `hermes` 时只带 **子命令与参数**，不进入官方的 `hermes model` / `hermes setup` / `gateway setup` / `sessions browse` / `tools` 全屏配置等交互界面（减少与 gum 菜单的割裂感）。
+- 默认模型等通过 **`hermes config set model.*`** 或 **`hermes auth add … --api-key`** 等传参方式写入；少数命令（如 `mcp add` 连接后）上游仍可能在终端询问 y/n，属 Hermes 内部行为。
+
 ## 功能概览
 
 | 区域 | 说明 |

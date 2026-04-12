@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #
 # Hermes CTL — 深度适配 Nous Hermes Agent（交互式控制面板）
+# 设计：一切在「本脚本 + gum」里选参数；调用 hermes 时只传 CLI 参数，不进入官方 model/setup/
+# gateway setup/tools TUI 等交互菜单（避免与 gum 界面割裂）。
 # 文档: https://hermes-agent.nousresearch.com/docs/
 # CLI 参考: https://hermes-agent.nousresearch.com/docs/reference/cli-commands
 #
@@ -217,6 +219,193 @@ require_hermes() {
 	return 0
 }
 
+# ── 仅传参：模型 / 凭证 / 网关环境（不调用 hermes model、hermes setup 等官方交互）──
+
+OPENROUTER_PUBLIC_BASE="https://openrouter.ai/api/v1"
+
+ctl_config_set() {
+	require_hermes || return 1
+	[[ -n "${1:-}" && -n "${2:-}" ]] || return 1
+	hermes_cmd config set "$1" "$2"
+}
+
+ctl_apply_model_preset() {
+	require_hermes || return 1
+	local prov mid slug url mode
+	prov=$(gum choose --height 18 --cursor "❯ " \
+		--header $'选择推理后端 → 再输入模型 ID\n' \
+		"openrouter" \
+		"anthropic" \
+		"huggingface" \
+		"gemini（Google AI Studio）" \
+		"zai（GLM）" \
+		"kimi-coding" \
+		"deepseek" \
+		"minimax" \
+		"custom（自填 provider / URL）") || return 0
+
+	case "$prov" in
+		openrouter)
+			mid=$(gum input --placeholder "如 anthropic/claude-sonnet-4.6" --prompt "model.default> ") || return 0
+			[[ -n "$mid" ]] || return 0
+			ctl_config_set model.provider openrouter
+			ctl_config_set model.base_url "$OPENROUTER_PUBLIC_BASE"
+			ctl_config_set model.api_mode chat_completions
+			ctl_config_set model.default "$mid"
+			;;
+		anthropic)
+			mid=$(gum input --placeholder "如 claude-sonnet-4-20250514" --prompt "model.default> ") || return 0
+			[[ -n "$mid" ]] || return 0
+			ctl_config_set model.provider anthropic
+			ctl_config_set model.default "$mid"
+			;;
+		huggingface)
+			mid=$(gum input --placeholder "HF 模型 id" --prompt "model.default> ") || return 0
+			[[ -n "$mid" ]] || return 0
+			ctl_config_set model.provider huggingface
+			ctl_config_set model.default "$mid"
+			;;
+		*gemini*)
+			mid=$(gum input --placeholder "如 gemini-2.5-pro-preview" --prompt "model.default> ") || return 0
+			[[ -n "$mid" ]] || return 0
+			ctl_config_set model.provider gemini
+			ctl_config_set model.default "$mid"
+			;;
+		*zai*)
+			mid=$(gum input --placeholder "如 glm-4-plus" --prompt "model.default> ") || return 0
+			[[ -n "$mid" ]] || return 0
+			ctl_config_set model.provider zai
+			ctl_config_set model.default "$mid"
+			;;
+		*kimi*)
+			mid=$(gum input --placeholder "模型 id" --prompt "model.default> ") || return 0
+			[[ -n "$mid" ]] || return 0
+			ctl_config_set model.provider kimi-coding
+			ctl_config_set model.default "$mid"
+			;;
+		deepseek)
+			mid=$(gum input --placeholder "如 deepseek-chat" --prompt "model.default> ") || return 0
+			[[ -n "$mid" ]] || return 0
+			ctl_config_set model.provider deepseek
+			ctl_config_set model.default "$mid"
+			;;
+		minimax)
+			mid=$(gum input --placeholder "模型 id" --prompt "model.default> ") || return 0
+			[[ -n "$mid" ]] || return 0
+			ctl_config_set model.provider minimax
+			ctl_config_set model.default "$mid"
+			;;
+		*custom*)
+			slug=$(gum input --placeholder "provider slug，如 openrouter" --prompt "model.provider> ") || return 0
+			mid=$(gum input --placeholder "model.default" --prompt "model.default> ") || return 0
+			url=$(gum input --placeholder "model.base_url（可空）" --prompt "base_url> ") || true
+			mode=$(gum input --placeholder "model.api_mode（可空，如 chat_completions）" --prompt "api_mode> ") || true
+			[[ -n "$slug" && -n "$mid" ]] || return 0
+			ctl_config_set model.provider "$slug"
+			ctl_config_set model.default "$mid"
+			[[ -n "$url" ]] && ctl_config_set model.base_url "$url"
+			[[ -n "$mode" ]] && ctl_config_set model.api_mode "$mode"
+			;;
+		*) return 0 ;;
+	esac
+	ui_ok "已写入 model.*。请确保 API Key 已在 .env 或 hermes auth add。"
+}
+
+menu_auth_list_remove_reset() {
+	require_hermes || return 1
+	local sub p t pf
+	sub=$(gum choose "auth 子命令" "list" "remove" "reset") || return 0
+	case "$sub" in
+		list)
+			pf=$(gum input --placeholder "provider 筛选（可空）" --prompt "provider> ") || true
+			[[ -n "$pf" ]] && hermes_cmd auth list "$pf" || hermes_cmd auth list
+			;;
+		remove)
+			p=$(gum input --placeholder "provider id" --prompt "provider> ") || return 0
+			t=$(gum input --placeholder "index / id / label" --prompt "target> ") || return 0
+			hermes_cmd auth remove "$p" "$t"
+			;;
+		reset)
+			p=$(gum input --placeholder "provider id" --prompt "provider> ") || return 0
+			hermes_cmd auth reset "$p"
+			;;
+	esac
+}
+
+ctl_auth_add_parametric() {
+	require_hermes || return 1
+	local how p key oauth_extra=()
+	how=$(gum choose "凭证类型" "API Key（hermes auth add … --api-key）" "OAuth（hermes auth add … --type oauth）") || return 0
+	p=$(gum choose --height 16 --cursor "❯ " \
+		"openrouter" "anthropic" "openai-codex" "huggingface" "deepseek" \
+		"minimax" "zai" "kimi-coding" "其它（手动输入 provider id）") || return 0
+	[[ "$p" == *其它* ]] && p=$(gum input --placeholder "provider id" --prompt "provider> ") || true
+	[[ -n "$p" ]] || return 0
+
+	if [[ "$how" == *API* ]]; then
+		key=$(gum input --placeholder "粘贴 API Key" --prompt "key> " --password) || return 0
+		[[ -n "$key" ]] || return 0
+		hermes_cmd auth add "$p" --type api-key --api-key "$key"
+	else
+		gum confirm "使用 --no-browser（SSH/无桌面）？" && oauth_extra+=(--no-browser)
+		ui_warn "OAuth 过程中若 hermes 在终端提问，请在本窗口作答。"
+		hermes_cmd auth add "$p" --type oauth "${oauth_extra[@]}"
+	fi
+}
+
+ctl_setup_noninteractive() {
+	require_hermes || return 1
+	ui_warn "将执行: hermes setup <段> --non-interactive（依赖已有环境变量与 config）。"
+	local s
+	s=$(gum choose "setup 段" "model" "tts" "terminal" "gateway" "tools" "agent") || return 0
+	gum spin --spinner meter --title "hermes setup $s --non-interactive" -- \
+		env HERMES_SETUP_SECTION="$s" bash -c 'hermes setup "$HERMES_SETUP_SECTION" --non-interactive'
+}
+
+menu_gateway_env_tokens() {
+	require_hermes || return 1
+	local plat t a x y en mode users
+	plat=$(gum choose "平台环境变量（hermes config set → .env）" \
+		"Telegram" "Discord" "Slack" "WhatsApp" "返回") || return 0
+	case "$plat" in
+		*Telegram*)
+			t=$(gum input --placeholder "TELEGRAM_BOT_TOKEN" --prompt "token> " --password) || return 0
+			a=$(gum input --placeholder "TELEGRAM_ALLOWED_USERS（可选）" --prompt "users> ") || true
+			[[ -n "$t" ]] && hermes_cmd config set TELEGRAM_BOT_TOKEN "$t"
+			[[ -n "$a" ]] && hermes_cmd config set TELEGRAM_ALLOWED_USERS "$a"
+			;;
+		*Discord*)
+			t=$(gum input --placeholder "DISCORD_BOT_TOKEN" --prompt "token> " --password) || return 0
+			a=$(gum input --placeholder "DISCORD_ALLOWED_USERS（可选）" --prompt "users> ") || true
+			[[ -n "$t" ]] && hermes_cmd config set DISCORD_BOT_TOKEN "$t"
+			[[ -n "$a" ]] && hermes_cmd config set DISCORD_ALLOWED_USERS "$a"
+			;;
+		*Slack*)
+			x=$(gum input --placeholder "SLACK_BOT_TOKEN xoxb-…" --prompt "xoxb> " --password) || return 0
+			y=$(gum input --placeholder "SLACK_APP_TOKEN xapp-…" --prompt "xapp> " --password) || return 0
+			a=$(gum input --placeholder "SLACK_ALLOWED_USERS（可选）" --prompt "users> ") || true
+			[[ -n "$x" ]] && hermes_cmd config set SLACK_BOT_TOKEN "$x"
+			[[ -n "$y" ]] && hermes_cmd config set SLACK_APP_TOKEN "$y"
+			[[ -n "$a" ]] && hermes_cmd config set SLACK_ALLOWED_USERS "$a"
+			;;
+		*WhatsApp*)
+			en=$(gum choose "WHATSAPP_ENABLED" "true" "false") || return 0
+			mode=$(gum choose "WHATSAPP_MODE" "bot" "self-chat") || return 0
+			users=$(gum input --placeholder "WHATSAPP_ALLOWED_USERS" --prompt "users> ") || true
+			hermes_cmd config set WHATSAPP_ENABLED "$en"
+			hermes_cmd config set WHATSAPP_MODE "$mode"
+			[[ -n "$users" ]] && hermes_cmd config set WHATSAPP_ALLOWED_USERS "$users"
+			ui_info "桥接与 QR 配对请仍按官方文档执行；此处仅写环境变量。"
+			;;
+		*) return 0 ;;
+	esac
+	ui_ok "已写入（若键名随版本变动请以 hermes config show 为准）。"
+}
+
+ctl_tools_platform() {
+	gum choose --height 12 --cursor "❯ " "cli" "telegram" "discord" "slack" "gateway"
+}
+
 open_url() {
 	local url="$1"
 	if is_macos; then open "$url" 2>/dev/null || true
@@ -298,26 +487,66 @@ menu_install_update() {
 menu_chat_sessions() {
 	while true; do
 		clear
-		ui_header "对话与会话"
+		ui_header "对话与会话（仅传参，不进入官方会话浏览器 TUI）"
 		require_hermes || { break_end; break; }
 		local c
-		c=$(gum choose --height 14 --cursor "❯ " \
+		c=$(gum choose --height 16 --cursor "❯ " \
 			--header $'↑↓ Enter · q 退出\n' \
-			"启动 TUI：hermes" \
-			"会话浏览 / 续聊：hermes sessions browse" \
+			"继续最近会话：hermes chat -c" \
+			"按会话 ID 续聊：hermes chat -r <id>" \
 			"会话列表：hermes sessions list" \
 			"会话统计：hermes sessions stats" \
+			"导出：hermes sessions export（填路径）" \
+			"删除 / 清理 / 重命名（传参）" \
 			"一键提问：hermes chat -q …" \
+			"全屏 Hermes 对话（官方 TUI，可选）" \
 			"返回") || break
 		case "$c" in
-			*"启动 TUI"*)     hermes_cmd; break_end ;;
-			*"browse"*)       hermes_cmd sessions browse; break_end ;;
+			*"继续最近"*)    hermes_cmd chat -c; break_end ;;
+			*"会话 ID"*)
+				local sid
+				sid=$(gum input --placeholder "session id" --prompt "id> ") || continue
+				[[ -n "$sid" ]] && hermes_cmd chat -r "$sid"
+				break_end
+				;;
 			*"list"*)         hermes_cmd sessions list; break_end ;;
 			*"stats"*)        hermes_cmd sessions stats; break_end ;;
+			*"导出"*)
+				local out
+				out=$(gum input --placeholder "输出 JSONL 路径，或 -" --prompt "path> ") || continue
+				[[ -n "$out" ]] && hermes_cmd sessions export "$out"
+				break_end
+				;;
+			*"删除"*)
+				local sub jid title_new
+				sub=$(gum choose "操作" "delete（需 id）" "prune（按天数）" "rename") || continue
+				case "$sub" in
+					*delete*)
+						jid=$(gum input --placeholder "session_id" --prompt "id> ") || continue
+						gum confirm "确认删除？" && hermes_cmd sessions delete "$jid" --yes
+						;;
+					*prune*)
+						local days
+						days=$(gum input --placeholder "天数，默认 90" --prompt "older-than> ") || continue
+						gum confirm "确认 prune？" && hermes_cmd sessions prune --older-than "${days:-90}" --yes
+						;;
+					*rename*)
+						jid=$(gum input --placeholder "session_id" --prompt "id> ") || continue
+						title_new=$(gum input --placeholder "新标题" --prompt "title> ") || continue
+						[[ -n "$jid" && -n "$title_new" ]] && hermes_cmd sessions rename "$jid" "$title_new"
+						;;
+				esac
+				break_end
+				;;
 			*"一键提问"*)
 				local q
 				q=$(gum input --placeholder "输入问题…" --prompt "> ") || continue
 				[[ -n "$q" ]] && hermes_cmd chat -q "$q"
+				break_end
+				;;
+			*"全屏 Hermes"*)
+				ui_warn "将进入官方 hermes 全屏界面。"
+				hermes_cmd
 				break_end
 				;;
 			*) break ;;
@@ -334,9 +563,9 @@ menu_gateway() {
 		gateway_hint_wsl
 		require_hermes || { break_end; break; }
 		local c
-		c=$(gum choose --height 18 --cursor "❯ " \
+		c=$(gum choose --height 20 --cursor "❯ " \
 			--header $'↑↓ Enter · q 退出\n' \
-			"交互配置：hermes gateway setup" \
+			"平台 Token / 环境变量（本菜单填写 → config set）" \
 			"前台运行：hermes gateway run（WSL/Docker 推荐）" \
 			"启动后台服务：hermes gateway start" \
 			"停止：hermes gateway stop" \
@@ -344,11 +573,10 @@ menu_gateway() {
 			"状态：hermes gateway status" \
 			"安装为系统服务：hermes gateway install" \
 			"卸载服务：hermes gateway uninstall" \
-			"WhatsApp：hermes whatsapp" \
 			"配对管理：hermes pairing …" \
 			"返回") || break
 		case "$c" in
-			*"setup"*)    hermes_cmd gateway setup; break_end ;;
+			*"Token"*)    menu_gateway_env_tokens; break_end ;;
 			*"前台运行"*) hermes_cmd gateway run; break_end ;;
 			*"start"*)     hermes_cmd gateway start; break_end ;;
 			*"stop"*)      hermes_cmd gateway stop; break_end ;;
@@ -356,7 +584,6 @@ menu_gateway() {
 			*"gateway status"*) hermes_cmd gateway status; break_end ;;
 			*"install"*)   hermes_cmd gateway install; break_end ;;
 			*"卸载服务"*)  hermes_cmd gateway uninstall; break_end ;;
-			*"WhatsApp"*)  hermes_cmd whatsapp; break_end ;;
 			*"配对"*)      menu_pairing ;;
 			*) break ;;
 		esac
@@ -364,25 +591,25 @@ menu_gateway() {
 }
 
 menu_pairing() {
-	local c
+	local c plat code uid
 	c=$(gum choose --height 10 --cursor "❯ " \
 		"pairing list" \
-		"pairing approve（输入代码）" \
-		"pairing revoke" \
+		"pairing approve <platform> <code>" \
+		"pairing revoke <platform> <user_id>" \
 		"pairing clear-pending" \
 		"返回") || return 0
 	case "$c" in
 		*"list"*) hermes_cmd pairing list; break_end ;;
 		*"approve"*)
-			local code
-			code=$(gum input --placeholder "配对码" --prompt "> ") || return 0
-			[[ -n "$code" ]] && hermes_cmd pairing approve "$code"
+			plat=$(gum choose "platform" "telegram" "discord" "slack" "whatsapp" "signal") || return 0
+			code=$(gum input --placeholder "配对码" --prompt "code> ") || return 0
+			[[ -n "$code" ]] && hermes_cmd pairing approve "$plat" "$code"
 			break_end
 			;;
 		*"revoke"*)
-			local id
-			id=$(gum input --placeholder "用户 ID" --prompt "> ") || return 0
-			[[ -n "$id" ]] && hermes_cmd pairing revoke "$id"
+			plat=$(gum choose "platform" "telegram" "discord" "slack" "whatsapp" "signal") || return 0
+			uid=$(gum input --placeholder "用户 ID" --prompt "user_id> ") || return 0
+			[[ -n "$uid" ]] && hermes_cmd pairing revoke "$plat" "$uid"
 			break_end
 			;;
 		*"clear"*) hermes_cmd pairing clear-pending; break_end ;;
@@ -395,32 +622,50 @@ menu_pairing() {
 menu_model_tools() {
 	while true; do
 		clear
-		ui_header "模型、认证与工具"
+		ui_header "模型、认证与工具（仅传参 / config set）"
 		require_hermes || { break_end; break; }
-		local c
-		c=$(gum choose --height 16 --cursor "❯ " \
+		local c plat names
+		c=$(gum choose --height 20 --cursor "❯ " \
 			--header $'↑↓ Enter · q 退出\n' \
-			"hermes model（选择模型与提供商）" \
-			"hermes auth（凭证向导）" \
-			"hermes auth list" \
-			"hermes tools（交互配置工具集）" \
-			"hermes tools --summary" \
-			"setup 向导（全流程）" \
-			"setup 仅 model / terminal / gateway / tools / agent" \
+			"设置默认模型（本菜单 → hermes config set model.*）" \
+			"添加凭证：auth add（API Key 或 OAuth 传参）" \
+			"auth list / remove / reset（传参）" \
+			"tools list（--platform）" \
+			"tools enable（平台 + 名称）" \
+			"tools disable（平台 + 名称）" \
+			"tools --summary" \
+			"setup <段> --non-interactive" \
 			"返回") || break
 		case "$c" in
-			*"hermes model"*)   hermes_cmd model; break_end ;;
-			*"auth（凭证"*)     hermes_cmd auth; break_end ;;
-			*"auth list"*)      hermes_cmd auth list; break_end ;;
-			*"tools（交互"*)    hermes_cmd tools; break_end ;;
-			*"--summary"*)      hermes_cmd tools --summary; break_end ;;
-			*"全流程"*)         hermes_cmd setup; break_end ;;
-			*"setup 仅"*)
-				local s
-				s=$(gum choose "选择 setup 段落" "model" "terminal" "gateway" "tools" "agent") || continue
-				hermes_cmd setup "$s"
+			*"设置默认模型"*) ctl_apply_model_preset; break_end ;;
+			*"添加凭证"*)     ctl_auth_add_parametric; break_end ;;
+			*"auth list / remove"*)
+				menu_auth_list_remove_reset
 				break_end
 				;;
+			*"tools list"*)
+				plat=$(ctl_tools_platform) || continue
+				hermes_cmd tools list --platform "$plat"
+				break_end
+				;;
+			*"tools enable"*)
+				plat=$(ctl_tools_platform) || continue
+				names=$(gum input --placeholder "空格分隔，如 web memory" --prompt "names> ") || continue
+				[[ -n "$names" ]] || continue
+				read -r -a NA <<< "$names"
+				hermes_cmd tools enable "${NA[@]}" --platform "$plat"
+				break_end
+				;;
+			*"tools disable"*)
+				plat=$(ctl_tools_platform) || continue
+				names=$(gum input --placeholder "空格分隔" --prompt "names> ") || continue
+				[[ -n "$names" ]] || continue
+				read -r -a NA <<< "$names"
+				hermes_cmd tools disable "${NA[@]}" --platform "$plat"
+				break_end
+				;;
+			*"--summary"*)      hermes_cmd tools --summary; break_end ;;
+			*"non-interactive"*) ctl_setup_noninteractive; break_end ;;
 			*) break ;;
 		esac
 	done
@@ -898,8 +1143,8 @@ menu_third_party_api() {
 			"LLM / 聚合商 / 网关密钥（分类列表）" \
 			"工具类密钥（Firecrawl / Tavily / FAL …）" \
 			"一键：Hermes 对接本地 CLIProxy（OpenAI 兼容 URL）" \
-			"hermes model" \
-			"hermes auth / auth list" \
+			"默认模型（config set，同主菜单）" \
+			"凭证 auth add / list（传参）" \
 			"CLIProxyAPI 管理（启动 / OAuth / Key / 日志）" \
 			"列出 .env 中已声明的变量名" \
 			"打开环境变量官方文档" \
@@ -909,14 +1154,14 @@ menu_third_party_api() {
 			*"LLM"*)            menu_api_keys_llm ;;
 			*"工具类"*)         menu_api_keys_tools ;;
 			*"对接本地 CLIProxy"*) hermes_link_local_cliproxy ;;
-			*"hermes model"*)   require_hermes && { hermes_cmd model; break_end; } ;;
-			*"hermes auth"*)
+			*"默认模型"*)       require_hermes && { ctl_apply_model_preset; break_end; } ;;
+			*"凭证 auth"*)
 				require_hermes || continue
 				local ac
-				ac=$(gum choose "auth" "交互向导 hermes auth" "hermes auth list") || continue
+				ac=$(gum choose "auth" "添加（API Key / OAuth）" "list / remove / reset") || continue
 				case "$ac" in
-					*"list"*) hermes_cmd auth list ;;
-					*)        hermes_cmd auth ;;
+					*添加*) ctl_auth_add_parametric ;;
+					*)      menu_auth_list_remove_reset ;;
 				esac
 				break_end
 				;;
@@ -934,43 +1179,75 @@ menu_third_party_api() {
 menu_skills_plugins() {
 	while true; do
 		clear
-		ui_header "技能（Skills）与插件（Plugins）"
+		ui_header "技能（Skills）与插件（Plugins）— 仅传参"
 		require_hermes || { break_end; break; }
-		local c
-		c=$(gum choose --height 20 --cursor "❯ " \
+		local c spec kw src pid
+		c=$(gum choose --height 24 --cursor "❯ " \
 			--header $'↑↓ Enter · q 退出\n' \
-			"skills browse" \
-			"skills search（需输入关键词）" \
-			"skills install（需输入坐标）" \
-			"skills list" \
-			"skills config" \
+			"skills search <query>（--source）" \
+			"skills install <id>（--yes 跳过确认）" \
+			"skills inspect <id>" \
+			"skills list（--source）" \
 			"skills check / update" \
-			"plugins（交互总控）" \
+			"skills uninstall <name>" \
 			"plugins list" \
+			"plugins install <git 或 owner/repo>" \
+			"plugins update / remove / enable / disable <name>" \
 			"返回") || break
 		case "$c" in
-			*"browse"*)   hermes_cmd skills browse; break_end ;;
-			*"search"*)
-				local kw
-				kw=$(gum input --placeholder "关键词" --prompt "> ") || continue
-				hermes_cmd skills search "$kw"
+			*"skills search"*)
+				kw=$(gum input --placeholder "关键词" --prompt "query> ") || continue
+				src=$(gum choose "--source" "all" "official" "skills-sh" "well-known" "github") || continue
+				hermes_cmd skills search "$kw" --source "$src"
 				break_end
 				;;
-			*"install"*)
-				local spec
-				spec=$(gum input --placeholder "如 official/foo/bar" --prompt "> ") || continue
-				hermes_cmd skills install "$spec"
+			*"skills install"*)
+				spec=$(gum input --placeholder "如 official/foo/bar" --prompt "id> ") || continue
+				hermes_cmd skills install "$spec" --yes
 				break_end
 				;;
-			*"skills list"*) hermes_cmd skills list; break_end ;;
-			*"skills config"*) hermes_cmd skills config; break_end ;;
+			*"inspect"*)
+				spec=$(gum input --placeholder "skill id" --prompt "id> ") || continue
+				hermes_cmd skills inspect "$spec"
+				break_end
+				;;
+			*"skills list"*)
+				src=$(gum choose "--source" "all" "hub" "builtin" "local") || continue
+				hermes_cmd skills list --source "$src"
+				break_end
+				;;
 			*"check"*)
 				hermes_cmd skills check
-				gum confirm "是否执行 skills update？" && hermes_cmd skills update
+				gum confirm "执行 skills update（全部可更新项）？" && hermes_cmd skills update
 				break_end
 				;;
-			*"plugins（交互"*) hermes_cmd plugins; break_end ;;
+			*"uninstall"*)
+				spec=$(gum input --placeholder "skill name" --prompt "name> ") || continue
+				hermes_cmd skills uninstall "$spec"
+				break_end
+				;;
 			*"plugins list"*)  hermes_cmd plugins list; break_end ;;
+			*"plugins install"*)
+				pid=$(gum input --placeholder "URL 或 owner/repo" --prompt "id> ") || continue
+				if gum confirm "加 --force（忽略非危险扫描警告）？"; then
+					hermes_cmd plugins install "$pid" --force
+				else
+					hermes_cmd plugins install "$pid"
+				fi
+				break_end
+				;;
+			*"plugins update"*)
+				local sub n
+				sub=$(gum choose "操作" "update" "remove" "enable" "disable") || continue
+				n=$(gum input --placeholder "插件目录名 name" --prompt "name> ") || continue
+				case "$sub" in
+					update)  hermes_cmd plugins update "$n" ;;
+					remove)    hermes_cmd plugins remove "$n" ;;
+					enable)    hermes_cmd plugins enable "$n" ;;
+					disable)   hermes_cmd plugins disable "$n" ;;
+				esac
+				break_end
+				;;
 			*) break ;;
 		esac
 	done
@@ -981,24 +1258,29 @@ menu_skills_plugins() {
 menu_memory() {
 	while true; do
 		clear
-		ui_header "记忆（Memory / Honcho）"
+		ui_header "记忆（Memory / Honcho）— 仅非交互子命令"
 		require_hermes || { break_end; break; }
-		local c
-		c=$(gum choose --height 12 --cursor "❯ " \
-			"memory setup" \
+		local c hsub
+		c=$(gum choose --height 14 --cursor "❯ " \
 			"memory status" \
 			"memory off（仅内置记忆）" \
-			"honcho（子命令需已启用 Honcho 提供商）" \
+			"honcho status / peers / sync（传参子命令）" \
+			"打开文档：外部记忆 setup 说明" \
 			"返回") || break
 		case "$c" in
-			*"memory setup"*)  hermes_cmd memory setup; break_end ;;
 			*"memory status"*) hermes_cmd memory status; break_end ;;
 			*"memory off"*)    hermes_cmd memory off; break_end ;;
 			*"honcho"*)
-				ui_info "将启动 honcho 交互；若命令不存在请先在 config 中启用 honcho 提供商。"
-				hermes_cmd honcho
+				hsub=$(gum choose "honcho" "status" "status --all" "peers" "sync") || continue
+				case "$hsub" in
+					*"--all"*) hermes_cmd honcho status --all ;;
+					*peers*)   hermes_cmd honcho peers ;;
+					*sync*)   hermes_cmd honcho sync ;;
+					*)        hermes_cmd honcho status ;;
+				esac
 				break_end
 				;;
+			*"打开文档"*) open_url "${HERMES_DOCS}user-guide/features/memory"; break_end ;;
 			*) break ;;
 		esac
 	done
@@ -1009,28 +1291,49 @@ menu_memory() {
 menu_mcp() {
 	while true; do
 		clear
-		ui_header "MCP"
+		ui_header "MCP（传参添加；连接后官方仍可能问 y/n）"
 		require_hermes || { break_end; break; }
-		local c
-		c=$(gum choose --height 12 --cursor "❯ " \
+		local c n u cmd rest authm aargs
+		c=$(gum choose --height 14 --cursor "❯ " \
 			"mcp list" \
-			"mcp add（按 CLI 提示）" \
-			"mcp test（服务器名）" \
-			"mcp configure" \
-			"mcp serve（作为 MCP Server 运行）" \
+			"mcp add --url（HTTP/SSE）" \
+			"mcp add --command（stdio）" \
+			"mcp remove <name>" \
+			"mcp test <name>" \
+			"mcp serve（前台）" \
 			"返回") || break
 		case "$c" in
 			*"list"*) hermes_cmd mcp list; break_end ;;
-			*"add"*)  hermes_cmd mcp add; break_end ;;
+			*"--url"*)
+				n=$(gum input --placeholder "配置中的短名" --prompt "name> ") || continue
+				u=$(gum input --placeholder "https://…" --prompt "url> ") || continue
+				authm=$(gum choose "--auth" "省略" "oauth" "header") || continue
+				aargs=()
+				[[ "$authm" != "省略" ]] && aargs+=(--auth "$authm")
+				ui_warn "若出现连接/工具确认提问，请在本终端作答。"
+				hermes_cmd mcp add "$n" --url "$u" "${aargs[@]}"
+				break_end
+				;;
+			*"--command"*)
+				n=$(gum input --placeholder "短名" --prompt "name> ") || continue
+				cmd=$(gum input --placeholder "如 npx" --prompt "command> ") || continue
+				rest=$(gum input --placeholder "参数，空格分隔" --prompt "args> ") || continue
+				read -r -a RA <<< "$rest"
+				hermes_cmd mcp add "$n" --command "$cmd" --args "${RA[@]}"
+				break_end
+				;;
+			*"remove"*)
+				n=$(gum input --placeholder "服务器名" --prompt "name> ") || continue
+				hermes_cmd mcp remove "$n"
+				break_end
+				;;
 			*"test"*)
-				local n
-				n=$(gum input --placeholder "MCP 服务器名" --prompt "> ") || continue
+				n=$(gum input --placeholder "服务器名" --prompt "name> ") || continue
 				hermes_cmd mcp test "$n"
 				break_end
 				;;
-			*"configure"*) hermes_cmd mcp configure; break_end ;;
 			*"serve"*)
-				ui_warn "前台阻塞运行；Ctrl+C 结束。"
+				ui_warn "前台阻塞；Ctrl+C 结束。"
 				hermes_cmd mcp serve
 				break_end
 				;;
@@ -1044,39 +1347,69 @@ menu_mcp() {
 menu_cron_webhook() {
 	while true; do
 		clear
-		ui_header "定时任务（Cron）与 Webhook"
+		ui_header "定时任务（Cron）与 Webhook（传参）"
 		require_hermes || { break_end; break; }
-		local c
+		local c cc jid sched pr nm dv wn wargs ev n wa ea
 		c=$(gum choose --height 18 --cursor "❯ " \
 			"cron list / status / tick" \
-			"cron create（按 CLI 向导）" \
-			"cron edit / pause / resume / remove" \
+			"cron create <schedule> [prompt]（+可选 flag）" \
+			"cron edit / pause / resume / remove / run（带 job id）" \
 			"webhook list" \
-			"webhook subscribe" \
+			"webhook subscribe <name>（填参数）" \
 			"webhook test" \
 			"返回") || break
 		case "$c" in
 			"cron list"*)
-				local cc
 				cc=$(gum choose "cron" "list" "status" "tick") || continue
-				hermes_cmd cron "$cc"
+				if [[ "$cc" == list ]] && gum confirm "list 包含已暂停（--all）？"; then
+					hermes_cmd cron list --all
+				else
+					hermes_cmd cron "$cc"
+				fi
 				break_end
 				;;
-			*"create"*) hermes_cmd cron create; break_end ;;
-			*"edit"*)
-				local cc
+			*"cron create"*)
+				sched=$(gum input --placeholder "如 0 9 * * * 或 30m" --prompt "schedule> ") || continue
+				pr=$(gum input --placeholder "任务说明（可空）" --prompt "prompt> ") || true
+				nm=$(gum input --placeholder "--name 可空" --prompt "name> ") || true
+				dv=$(gum input --placeholder "--deliver 可空" --prompt "deliver> ") || true
+				wargs=(cron create "$sched")
+				[[ -n "$pr" ]] && wargs+=("$pr")
+				[[ -n "$nm" ]] && wargs+=(--name "$nm")
+				[[ -n "$dv" ]] && wargs+=(--deliver "$dv")
+				hermes_cmd "${wargs[@]}"
+				break_end
+				;;
+			*"cron edit"*)
 				cc=$(gum choose "操作" "edit" "pause" "resume" "remove" "run") || continue
-				hermes_cmd cron "$cc"
+				jid=$(gum input --placeholder "job id" --prompt "id> ") || continue
+				if [[ "$cc" == edit ]]; then
+					pr=$(gum input --placeholder "--prompt 新内容可空" --prompt "prompt> ") || true
+					sched=$(gum input --placeholder "--schedule 可空" --prompt "schedule> ") || true
+					ea=("$jid")
+					[[ -n "$sched" ]] && ea+=(--schedule "$sched")
+					[[ -n "$pr" ]] && ea+=(--prompt "$pr")
+					hermes_cmd cron edit "${ea[@]}"
+				else
+					hermes_cmd cron "$cc" "$jid"
+				fi
 				break_end
 				;;
 			*"webhook list"*) hermes_cmd webhook list; break_end ;;
 			*"webhook subscribe"*)
-				hermes_cmd webhook subscribe
+				wn=$(gum input --placeholder "路由名 name" --prompt "name> ") || continue
+				pr=$(gum input --placeholder "--prompt 可空" --prompt "prompt> ") || true
+				dv=$(gum input --placeholder "--deliver 默认 log" --prompt "deliver> ") || true
+				ev=$(gum input --placeholder "--events 可空" --prompt "events> ") || true
+				wa=(webhook subscribe "$wn")
+				[[ -n "$pr" ]] && wa+=(--prompt "$pr")
+				[[ -n "$dv" ]] && wa+=(--deliver "$dv")
+				[[ -n "$ev" ]] && wa+=(--events "$ev")
+				hermes_cmd "${wa[@]}"
 				break_end
 				;;
 			*"webhook test"*)
-				local n
-				n=$(gum input --placeholder "订阅名" --prompt "> ") || continue
+				n=$(gum input --placeholder "订阅名" --prompt "name> ") || continue
 				hermes_cmd webhook test "$n"
 				break_end
 				;;
