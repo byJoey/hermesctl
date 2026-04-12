@@ -1,5 +1,7 @@
 # Hermes CTL
 
+**仓库：** <https://github.com/byJoey/hermesctl>
+
 面向 [Nous Research Hermes Agent](https://github.com/NousResearch/hermes-agent) 的 **交互式控制面板**（Bash + [gum](https://github.com/charmbracelet/gum)）。将官方 CLI 与常见运维动作收进菜单，并继承 [OpenClaw CTL (openclawctl)](https://github.com/byJoey/openclawctl) 中 **CLIProxyAPI / 第三方 API 密钥** 的管理思路，用 `hermes config set` 与 `~/.hermes/.env` 对接 Hermes。
 
 - **官方文档：** <https://hermes-agent.nousresearch.com/docs/>
@@ -31,7 +33,22 @@
 
 ## 用法
 
-### 直接运行
+### 克隆本仓库
+
+```bash
+git clone https://github.com/byJoey/hermesctl.git
+cd hermesctl
+chmod +x hermesctl.sh
+./hermesctl.sh
+```
+
+### 一行下载运行（与克隆等价，便于随手试）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/byJoey/hermesctl/main/hermesctl.sh -o hermesctl.sh && chmod +x hermesctl.sh && ./hermesctl.sh
+```
+
+### 直接运行（本地已有脚本时）
 
 ```bash
 chmod +x hermesctl.sh
