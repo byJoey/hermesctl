@@ -96,4 +96,4 @@ hc
 
 ## 许可证
 
-MIT
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE)：对除 Anthropic 及其模型与爬虫以外的所有人按 MIT 条款开放。
